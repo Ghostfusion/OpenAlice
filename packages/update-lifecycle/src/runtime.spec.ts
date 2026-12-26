@@ -15,6 +15,11 @@ describe('shared Runtime upgrade planning and receipts', () => {
     expect(planRuntimeUpdate({ ...pending, active: stable, candidate }).target).toEqual(stable)
     expect(planRuntimeUpdate({ ...pending, active: stable, candidate, channel: 'beta' }).target).toEqual(candidate)
   })
+  it('only switches channels when the caller states that intent', () => {
+    const candidate = { ...stable, version: '0.94.1' }
+    expect(planRuntimeUpdate({ ...pending, installed: beta, active: beta, candidate }).target).toEqual(beta)
+    expect(planRuntimeUpdate({ ...pending, installed: beta, active: beta, candidate, channel: 'stable', intent: 'switch-channel' }).target).toEqual(candidate)
+  })
   it('reuses a verified dev archive when only its manifest carries the commit', () => {
     const installed = { ...stable, channel: 'dev' as const, artifactSha256: 'a'.repeat(64) }
     const candidate = { ...installed, commit: 'b'.repeat(40) }

@@ -1,4 +1,4 @@
-import type { RuntimeUpdatePlan, ReleaseEvidence } from '@traderalice/update-lifecycle'
+import type { RuntimeUpdatePlan, ReleaseEvidence, ReleaseRelation } from '@traderalice/update-lifecycle'
 /** Local GUI control for read-only Machine plans and explicitly approved apply. */
 import { randomUUID } from 'node:crypto'
 
@@ -30,6 +30,14 @@ type RemotePlan = {
   observed?: { installed: ReleaseEvidence | null; active: ReleaseEvidence | null }
   lifecycle?: RuntimeUpdatePlan
   activeVersion?: string | null
+  releaseRelation?: ReleaseRelation
+  remoteBehind?: boolean
+  impact?: {
+    installsCli: boolean
+    restartsRuntime: boolean
+    disconnectsPty: boolean
+    reconnectsTunnel: boolean
+  }
 }
 
 export interface MachinePlanPreview {
@@ -47,6 +55,13 @@ export interface MachinePlanPreview {
   actions: string[]
   blocker: string | null
   deferredUpdate: boolean
+  releaseRelation?: ReleaseRelation
+  impact?: {
+    installsCli: boolean
+    restartsRuntime: boolean
+    disconnectsPty: boolean
+    reconnectsTunnel: boolean
+  }
   expiresAt: string
 }
 
@@ -116,6 +131,8 @@ export class MachineManagement {
       actions: plan.mutations,
       blocker: plan.blocker || null,
       deferredUpdate: plan.deferredCliUpdate,
+      releaseRelation: plan.releaseRelation,
+      impact: plan.impact,
       expiresAt: new Date(expiresAt).toISOString(),
     }
   }

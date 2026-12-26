@@ -10,6 +10,11 @@ import { hostname } from 'node:os'
 
 import { readAliceProjectProduct, type AliceProjectProduct } from './alice-project-product.ts'
 import { CLI_VERSION } from './install-source.mjs'
+import {
+  releaseChannelForVersion,
+  releaseRelation,
+  type ReleaseRelation,
+} from '@traderalice/update-lifecycle'
 import { resolveSupervisorRootPath, type ResolveSupervisorRootOptions } from './launch-context.ts'
 import { inspectRuntime } from './lifecycle.mjs'
 import type { RegisteredMachine } from './machine-registry.ts'
@@ -68,6 +73,7 @@ export interface MachineInventory {
   cliVersion: string | null
   defaultProject: string | null
   projects: MachineProjectInventory[]
+  releaseRelation?: ReleaseRelation
   capabilities: {
     inspect: boolean
     lifecycle: boolean
@@ -138,6 +144,11 @@ export async function inspectLocalMachine(
   const projects = await Promise.all(
     registry.projects.map((project) => inspectProject(project, options)),
   )
+  const cliVersion = options.cliVersion ?? await readCliVersion()
+  const release: { version: string; channel: 'stable' | 'beta' | 'dev' } = {
+    version: cliVersion,
+    channel: releaseChannelForVersion(cliVersion) ?? 'dev',
+  }
   return {
     schemaVersion: MACHINE_INVENTORY_SCHEMA_VERSION,
     generatedAt: (options.now?.() ?? new Date()).toISOString(),
@@ -150,9 +161,10 @@ export async function inspectLocalMachine(
       platform: options.platform ?? process.platform,
       arch: options.arch ?? process.arch,
       hostname: (options.hostname ?? hostname)(),
-      cliVersion: options.cliVersion ?? await readCliVersion(),
+      cliVersion,
       defaultProject: registry.defaultProject || null,
       projects,
+      releaseRelation: releaseRelation(release, release),
       capabilities: currentMachineCapabilities(),
       issue: null,
     },
@@ -176,6 +188,17 @@ export async function inspectRegisteredMachine(
       stderr: NULL_OUTPUT,
     })
     const remote = parseMachineInspectEnvelope(output)
+    const localVersion = options.cliVersion ?? CLI_VERSION
+    const localRelease: { version: string; channel: 'stable' | 'beta' | 'dev' } = {
+      version: localVersion,
+      channel: releaseChannelForVersion(localVersion) ?? 'dev',
+    }
+    const remoteRelease: { version: string; channel: 'stable' | 'beta' | 'dev' } | null = remote.machine.cliVersion
+      ? {
+          version: remote.machine.cliVersion,
+          channel: releaseChannelForVersion(remote.machine.cliVersion) ?? 'dev',
+        }
+      : null
     return {
       ...remote.machine,
       key: machine.key,
@@ -183,6 +206,7 @@ export async function inspectRegisteredMachine(
       registered: true,
       connection: 'online',
       sshTarget: machine.sshTarget,
+      releaseRelation: releaseRelation(localRelease, remoteRelease),
       issue: null,
     }
   } catch (error: unknown) {
@@ -352,6 +376,26 @@ function isMachineInventory(value: unknown): value is MachineInventory {
       && isSafeText(value['issue']['code'], 64)
       && isSafeText(value['issue']['message'], 512)
     ))
+    && (value['releaseRelation'] === undefined || isReleaseRelation(value['releaseRelation']))
+}
+
+function isReleaseRelation(value: unknown): value is ReleaseRelation {
+  if (!isRecord(value)) return false
+  return ['same', 'controller-behind', 'remote-behind', 'channel-mismatch', 'different-dev-build', 'unknown']
+    .includes(String(value['status']))
+    && typeof value['controllerBehind'] === 'boolean'
+    && typeof value['remoteBehind'] === 'boolean'
+    && typeof value['channelMismatch'] === 'boolean'
+    && (value['controller'] === null || isReleaseIdentity(value['controller']))
+    && (value['remote'] === null || isReleaseIdentity(value['remote']))
+}
+
+function isReleaseIdentity(value: unknown): boolean {
+  return isRecord(value)
+    && isSafeText(value['version'], 128)
+    && ['stable', 'beta', 'dev'].includes(String(value['channel']))
+    && (value['commit'] === undefined || isSafeText(value['commit'], 64))
+    && (value['artifactSha256'] === undefined || isSafeText(value['artifactSha256'], 64))
 }
 
 function isProjectInventory(value: unknown): boolean {

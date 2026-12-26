@@ -117,6 +117,18 @@ describe('Machine inventory', () => {
     })
   })
 
+  it('computes a directional release relation against the local controller', async () => {
+    const result = await inspectRegisteredMachine(remoteMachine, {
+      cliVersion: '1.2.4',
+      runRemote: async () => JSON.stringify(remoteEnvelope()),
+    })
+    expect(result.releaseRelation).toMatchObject({
+      status: 'remote-behind',
+      controllerBehind: false,
+      remoteBehind: true,
+    })
+  })
+
   it('bounds aggregate remote refresh concurrency and preserves registry order', async () => {
     let active = 0
     let peak = 0

@@ -14,6 +14,7 @@ export interface RuntimeUpdateInput {
   reconnect?: boolean
   installedVerified?: boolean
   channel?: ReleaseIdentity['channel']
+  intent?: 'update' | 'switch-channel'
 }
 export interface RuntimeUpdatePlan {
   target: RuntimeRelease | null
@@ -35,7 +36,7 @@ export function planRuntimeUpdate(input: RuntimeUpdateInput): RuntimeUpdatePlan 
   let selection: RuntimeUpdatePlan['selection'] = 'installed'
   if (!installed && candidate) { target = candidate; selection = 'candidate' }
   else if (installed && candidate && (input.channel ?? installed.channel) === candidate.channel &&
-    selectRelease(installed, candidate, candidate.channel).status === 'available') {
+    selectRelease(installed, candidate, candidate.channel, input.intent).status === 'available') {
     target = candidate
     selection = 'candidate'
   }

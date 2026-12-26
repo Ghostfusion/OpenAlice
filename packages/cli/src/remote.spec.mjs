@@ -88,7 +88,13 @@ describe('OpenAlice managed remote connector', () => {
       planOnly: true,
       takeover: true,
       mode: 'connect',
+      channel: null,
     })
+  })
+
+  it('requires an explicit channel for cross-channel remote changes', () => {
+    expect(parseRemoteArgs(['host', '--channel', 'beta'])).toMatchObject({ channel: 'beta' })
+    expect(() => parseRemoteArgs(['host', '--channel', 'nightly'])).toThrow('--channel must be stable, beta, or dev')
   })
 
   it('rejects shell-shaped destinations and relative remote paths', () => {
@@ -318,6 +324,43 @@ describe('OpenAlice managed remote connector', () => {
       'update remote OpenAlice CLI',
       'restart remote OpenAlice Server',
     ])
+  })
+
+  it('blocks remote mutations when the local controller is older', () => {
+    const localSource = { ...masterInstallSource, cliVersion: '0.1.0', updateChannel: 'stable' }
+    const remote = compatibleRemote({
+      class: 'absent',
+      state: 'absent',
+      owner: null,
+      endpoints: {},
+    })
+    const plan = createRemotePlan(parseRemoteArgs(['host']), remote, { installSource: localSource })
+    expect(plan.releaseRelation.status).toBe('controller-behind')
+    expect(plan.blocker).toContain('older than the remote release')
+    expect(plan.mutations.length).toBeGreaterThan(0)
+    expect(formatRemotePlan(plan)).toContain('controller behind')
+  })
+
+  it('keeps read-only tunnel access when the local controller is behind and no mutation is needed', () => {
+    const localSource = { ...masterInstallSource, cliVersion: '0.1.0', updateChannel: 'stable' }
+    const plan = createRemotePlan(parseRemoteArgs(['host']), compatibleRemote(), { installSource: localSource })
+    expect(plan.releaseRelation.status).toBe('controller-behind')
+    expect(plan.mutations).toEqual([])
+    expect(plan.blocker).toBe('')
+  })
+
+  it('requires explicit channel intent and reports install and PTY impact', () => {
+    const localSource = { ...masterInstallSource, cliVersion: '0.95.0', updateChannel: 'stable' }
+    const remote = outdatedNativeRemote()
+    remote.installSource = { ...remote.installSource, cliVersion: '0.94.0-beta.1', updateChannel: 'beta' }
+    remote.cliVersion = '0.94.0-beta.1'
+    const blocked = createRemotePlan(parseRemoteArgs(['host']), remote, { installSource: localSource })
+    expect(blocked.releaseRelation.status).toBe('channel-mismatch')
+    expect(blocked.blocker).toContain('Cross-channel changes require an explicit --channel')
+    const allowed = createRemotePlan(parseRemoteArgs(['host', '--channel', 'stable']), remote, { installSource: localSource })
+    expect(allowed.blocker).toBe('')
+    expect(allowed.impact).toMatchObject({ installsCli: true, disconnectsPty: true })
+    expect(formatRemotePlan(allowed)).toContain('disconnects active remote PTY sessions')
   })
 
   it('defers an external Runtime update that has no safe activation capability', () => {

@@ -1,5 +1,6 @@
 /** Public policy and lifecycle contracts; release-policy also runs in pre-install tools. */
 export * from './release-policy.js'
+export * from './release-relation.js'
 
 export { DiscoveryStore, type DiscoverySnapshot } from './discovery.js'
 export { verifyReleaseEvidence, type ReleaseEvidence, type ReleaseVerification } from './verification.js'

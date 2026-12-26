@@ -157,6 +157,25 @@ Reachability is deliberately not Runtime state: rows report `online`,
 fails the whole refresh. The relay serves its own local UI bundle, so
 remote-served JavaScript never gains SSH authority.
 
+## Controller Release Authority
+
+The invoking CLI is the controller for managed remote mutations. Raw `--remote`
+plans, Machine fleet inventory/detail, CLI machine plans, and the Supervisor TUI
+share one directional release relation: same, controller-behind, remote-behind,
+channel-mismatch, different-dev-build, or unknown.
+
+- An older controller keeps read-only status and compatible tunnel access but
+  cannot mutate a remote lifecycle or release. Local upgrade guidance is shown
+  before any installer, start, stop, restart, or takeover action.
+- Stable and beta releases compare by SemVer precedence. Dev builds compare by
+  exact commit/artifact identity and retain the latest-dev-manifest gate.
+- Cross-channel changes are never implicit. The explicit `--channel` intent must
+  match the local controller's channel; otherwise the plan is blocked.
+- A remote-behind plan lists the install, Runtime restart, PTY disconnect, and
+  SSH reconnect impact. Applying it still requires the normal plan confirmation
+  (or `--yes`), the normal SSH installer, and a bounded post-install target
+  identity and readiness verification.
+
 ## Server Lifecycle
 
 ```mermaid

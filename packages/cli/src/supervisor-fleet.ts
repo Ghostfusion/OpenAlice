@@ -1192,6 +1192,17 @@ function expandedMachineDetail(
       width,
     ),
     labelAndTail(
+      `RELEASE  ${machine.releaseRelation?.status.replaceAll('-', ' ') ?? 'unknown'}`,
+      machine.releaseRelation?.controllerBehind
+        ? 'LOCAL UPDATE REQUIRED'
+        : machine.releaseRelation?.remoteBehind
+          ? 'REMOTE UPDATE AVAILABLE'
+          : machine.releaseRelation?.channelMismatch
+            ? 'CHANNEL CHANGE'
+            : 'ALIGNED',
+      width,
+    ),
+    labelAndTail(
       `PLATFORM ${machine.platform ?? 'unknown'} / ${machine.arch ?? 'unknown'}`,
       `DEFAULT  ${machine.defaultProject ?? 'none'}`,
       width,

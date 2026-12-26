@@ -42,11 +42,16 @@ OpenAlice also keeps its product-specific inventory probe available for remote
 fleet refreshes:
   openalice machine inspect [id-or-label] [--json]
 
-Machine profiles are stored outside every AliceProject. Adding a profile
-prepares the matching remote OpenAlice Server before saving it. The profile
-contains only connection metadata. Select an AliceProject with --project or
---home on commands that support it; Herdr server sessions have no equivalent
-in OpenAlice.
+ Machine profiles are stored outside every AliceProject. Adding a profile
+ prepares the matching remote OpenAlice Server before saving it. The profile
+ contains only connection metadata. Select an AliceProject with --project or
+ --home on commands that support it; Herdr server sessions have no equivalent
+ in OpenAlice.
+
+ Machine inventory reports whether a remote release is behind, ahead, on
+ another channel, or aligned with this CLI. An older controller cannot downgrade
+ a newer remote release or mutate remote lifecycle state; read-only inspection
+ and tunnel access remain available.
 
 Options:
   --label <label>       Human-readable Machine label

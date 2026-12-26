@@ -1,4 +1,11 @@
-import { planRuntimeUpdate, beginRuntimeOperation, transitionRuntimeOperation, verifyReleaseEvidence } from '@traderalice/update-lifecycle'
+import {
+  planRuntimeUpdate,
+  beginRuntimeOperation,
+  transitionRuntimeOperation,
+  verifyReleaseEvidence,
+  releaseRelation,
+  releaseChannelForVersion,
+} from '@traderalice/update-lifecycle'
 import { readRemoteUpdate, writeRemoteUpdate, withRemoteUpdateLock } from './remote-update-journal.mjs'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -58,6 +65,7 @@ export function parseRemoteArgs(argv) {
     planOnly: false,
     takeover: false,
     mode: 'connect',
+    channel: null,
   }
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index]
@@ -109,6 +117,14 @@ export function parseRemoteArgs(argv) {
     }
     if (arg === '--takeover') {
       options.takeover = true
+      continue
+    }
+    if (arg === '--channel') {
+      const channel = requireValue(argv, ++index, arg)
+      if (channel !== 'stable' && channel !== 'beta' && channel !== 'dev') {
+        throw new Error('--channel must be stable, beta, or dev')
+      }
+      options.channel = channel
       continue
     }
     if (arg === '--status' || arg === '--stop') {
@@ -197,7 +213,10 @@ async function connectRemoteUnderLock(options, dependencies) {
   }
   if (plan.mutations.length > 0 && !options.assumeYes) {
     const confirm = dependencies.confirmPlan ?? confirmRemotePlan
-    if (!await confirm('Apply this remote plan?', dependencies)) {
+    const impact = plan.impact?.disconnectsPty
+      ? 'This restarts the remote Runtime and disconnects active remote PTY sessions. Apply this remote plan?'
+      : 'Apply this remote plan?'
+    if (!await confirm(impact, dependencies)) {
       stdout.write('No changes made.\n')
       return 0
     }
@@ -410,6 +429,20 @@ function runtimeRelease(source, contentIdentity, commit) {
     ...(commit ? { commit } : {}) }
 }
 
+function remoteReleaseRelation(remote) {
+  const source = parseInstallSource(remote.installSource)
+  const remoteRelease = source && remote.cliVersion === source.cliVersion
+    ? runtimeRelease(source, remote.cliContentIdentity)
+    : remote.cliVersion
+      ? { version: remote.cliVersion, channel: releaseChannelForVersion(remote.cliVersion) ?? 'dev' }
+      : null
+  const controllerRelease = {
+    version: CLI_VERSION,
+    channel: releaseChannelForVersion(CLI_VERSION) ?? 'dev',
+  }
+  return releaseRelation(controllerRelease, remoteRelease)
+}
+
 function remoteActiveRelease(remote) {
   if (remote.status?.class !== 'running') return null
   const matches = runningRuntimeMatchesPlan({ appDir: '' }, remote)
@@ -554,6 +587,12 @@ async function executeNativeUpdate(options, remote, plan, previous, dependencies
       }
       throw error
     }
+    if (receipt.operation.phase === 'succeeded') {
+      const verified = options.machineOnly
+        ? receipt.install.installSource.cliVersion
+        : remoteActiveRelease(remote)?.version ?? remote.cliVersion
+      stdout.write(`Verified remote release: ${verified}\n`)
+    }
   })()
   if (options.machineOnly) stdout.write('OpenAlice CLI is ready. No AliceProject was started.\n')
   return tunnelResult
@@ -561,6 +600,10 @@ async function executeNativeUpdate(options, remote, plan, previous, dependencies
 
 
 async function stopManagedRemote(options, initialRemote, dependencies) {
+  const relation = remoteReleaseRelation(initialRemote)
+  if (relation.controllerBehind) {
+    throw new Error(`This OpenAlice CLI is older than the remote release. Update this local CLI before stopping the remote Runtime; read-only status remains available.`)
+  }
   options = { ...options, remoteHome: options.remoteHome || initialRemote.status?.home || '' }
   const stdout = dependencies.stdout
   const runRemote = dependencies.runRemote ?? runSshCommand
@@ -678,8 +721,17 @@ export function createRemotePlan(options, remote, install) {
     candidate.contentIdentity = expectedRemoteTarget.contentIdentity
     candidate.artifactSha256 = expectedRemoteTarget.sha256
   }
+  const controllerRelease = runtimeRelease(installSource, contentIdentity)
+  const relationRemote = recordedRelease ?? (remote.cliVersion
+    ? { version: remote.cliVersion, channel: releaseChannelForVersion(remote.cliVersion) ?? 'dev' }
+    : null)
+  const release = releaseRelation(controllerRelease, relationRemote)
+  const channelIntent = options.channel ?? null
+  const channelIntentMatchesLocal = channelIntent === null || channelIntent === controllerRelease.channel
+  const channelSwitch = channelIntentMatchesLocal && channelIntent !== null && release.channelMismatch
   const choice = planRuntimeUpdate({ installed: recordedRelease, candidate,
-    active: null, running: false, canActivate: false, installationOnly: true })
+    active: null, running: false, canActivate: false, installationOnly: true,
+    ...(channelSwitch ? { channel: controllerRelease.channel, intent: 'switch-channel' } : {}) })
   if (choice.selection === 'installed' && recordedSource) {
     installSource = recordedSource
     contentIdentity = normalizeContentIdentity(remote.cliContentIdentity)
@@ -748,8 +800,12 @@ export function createRemotePlan(options, remote, install) {
     canActivate: isManagedNativeRemoteRuntime(status) && Boolean(runningOwnerIdentity(status))
       && status.capabilities?.includes('runtime.stop') === true && isInstalledRuntimeOwner(remote),
     installationOnly: options.machineOnly === true,
+    ...(channelSwitch ? { channel: controllerRelease.channel, intent: 'switch-channel' } : {}),
   }) : null
   if (!blocker && lifecycle?.blocker) blocker = lifecycle.blocker
+  if (!blocker && channelIntent !== null && !channelIntentMatchesLocal) {
+    blocker = `--channel ${channelIntent} does not match this OpenAlice CLI's ${controllerRelease.channel} channel. Update the local CLI before switching the remote channel.`
+  }
   const manager = recordedSource && packageManagerForSource(recordedSource)
   if (!blocker && installCli && manager) blocker = `Update this Machine through ${manager.label}: ${manager.update}`
   if (!blocker && status?.control && (status.control.minClientApiVersion > 1 || status.control.apiVersion < 1))
@@ -843,6 +899,20 @@ export function createRemotePlan(options, remote, install) {
   if (runInstaller && !remote.hasCurl && !blocker) {
     blocker = 'The remote host does not have curl, which the normal OpenAlice installer requires.'
   }
+  if (!blocker && mutations.length > 0 && release.controllerBehind) {
+    blocker = `This OpenAlice CLI (${controllerRelease.version}) is older than the remote release (${relationRemote?.version ?? 'unknown'}). Read-only status and tunnel access remain available; update this local CLI before changing the remote Runtime.`
+  }
+  if (!blocker && mutations.length > 0 && release.channelMismatch && !channelSwitch) {
+    blocker = `The remote Machine is on the ${relationRemote?.channel ?? 'unknown'} channel, while this CLI is on ${controllerRelease.channel}. Cross-channel changes require an explicit --channel ${controllerRelease.channel} intent.`
+  }
+  const remoteBehind = release.remoteBehind && mutations.length > 0
+  const activationRestarts = restartServer || Boolean(lifecycle?.stages.includes('activate'))
+  const impact = {
+    installsCli: installCli,
+    restartsRuntime: activationRestarts,
+    disconnectsPty: activationRestarts,
+    reconnectsTunnel: activationRestarts || Boolean(lifecycle?.stages.includes('reconnect')),
+  }
 
   return {
     target: options.destination,
@@ -898,6 +968,10 @@ export function createRemotePlan(options, remote, install) {
     lifecycle,
     activeVersion: remoteActiveRelease(remote)?.version ?? null,
     observed: { installed: remote.installSource ? runtimeRelease(remote.installSource, remote.cliContentIdentity) : remote.cliVersion ? { version: remote.cliVersion } : null, active: remoteActiveRelease(remote) },
+    releaseRelation: release,
+    remoteBehind,
+    channelSwitch,
+    impact,
     mutations,
     blocker,
   }
@@ -927,7 +1001,18 @@ export function formatRemotePlan(plan) {
     ? ', will clone'
     : plan.sourceCheckoutState === 'present' ? ', ready' : ''
   const runtimeLabel = plan.nativeRuntimeExpected ? 'Release' : 'Source'
-  return `\nOpenAlice Remote\n\nRemote plan\n  Target         ${plan.target}\n  Platform       ${plan.platform}\n  CLI            ${plan.cliPath} (${plan.cliVersion}${cliState})\n  Runtime        ${plan.runtimeClass} (${plan.runtimeOwner})\n  Activation     ${formatActivationRoute(plan.activationRoute)}\n  ${runtimeLabel.padEnd(14)} ${plan.appDir} (${plan.sourceMode}${runtimeState})\n  Build tools    ${buildTools}\n  Home           ${plan.remoteHome}\n  Tunnel         127.0.0.1:${plan.localPort} -> remote 127.0.0.1:${plan.remotePort}\n  Actions        ${actions.join('; ')}\n${plan.runInstaller ? `  Installer      ${plan.installSource.installerUrl} (CLI ${plan.installSource.cliVersion}, ${formatInstallSelector(plan.installSource)}, selected for this Machine)\n` : ''}${plan.blocker ? `\nBlocked: ${plan.blocker}\n` : '\nNothing has changed yet.\n'}\n`
+  const relationLabel = plan.releaseRelation?.status
+    ? plan.releaseRelation.status.replaceAll('-', ' ')
+    : 'unknown'
+  const impactLabel = plan.impact
+    ? [
+        plan.impact.installsCli ? 'updates the remote CLI' : null,
+        plan.impact.restartsRuntime ? 'restarts the remote Runtime' : null,
+        plan.impact.disconnectsPty ? 'disconnects active remote PTY sessions' : null,
+        plan.impact.reconnectsTunnel ? 'reopens the SSH tunnel after readiness' : null,
+      ].filter(Boolean).join('; ') || 'none'
+    : 'not evaluated'
+  return `\nOpenAlice Remote\n\nRemote plan\n  Target         ${plan.target}\n  Platform       ${plan.platform}\n  CLI            ${plan.cliPath} (${plan.cliVersion}${cliState})\n  Runtime        ${plan.runtimeClass} (${plan.runtimeOwner})\n  Release        ${relationLabel}\n  Impact         ${impactLabel}\n  Activation     ${formatActivationRoute(plan.activationRoute)}\n  ${runtimeLabel.padEnd(14)} ${plan.appDir} (${plan.sourceMode}${runtimeState})\n  Build tools    ${buildTools}\n  Home           ${plan.remoteHome}\n  Tunnel         127.0.0.1:${plan.localPort} -> remote 127.0.0.1:${plan.remotePort}\n  Actions        ${actions.join('; ')}\n${plan.runInstaller ? `  Installer      ${plan.installSource.installerUrl} (CLI ${plan.installSource.cliVersion}, ${formatInstallSelector(plan.installSource)}, selected for this Machine)\n` : ''}${plan.blocker ? `\nBlocked: ${plan.blocker}\n` : '\nNothing has changed yet.\n'}\n`
 }
 
 function formatActivationRoute(route) {
@@ -1374,6 +1459,7 @@ Options:
   --app-dir <path>        Advanced: explicit existing or new source checkout
   --home <path>           Absolute remote OPENALICE_HOME (default: ~/.openalice)
   --ssh-port <port>       SSH server port
+  --channel <lane>        Explicit cross-channel switch to stable, beta, or dev
   --identity <path>       Local SSH identity file
   --wait <seconds>        Server/tunnel readiness timeout, 1-600 (default: 120)
   --status                Inspect the managed remote Server and exit
@@ -1383,9 +1469,13 @@ Options:
   --takeover              Explicitly replace the recorded remote Guardian owner
   -h, --help              Show this help
 
---yes never implies --takeover. Stage 2 supports Linux and macOS SSH hosts.
-  An existing Machine retains its recorded channel and any newer installed release.
-The local release is the bootstrap candidate for an unprepared Machine.
+ --yes never implies --takeover. Stage 2 supports Linux and macOS SSH hosts.
+   An existing Machine retains its recorded channel and any newer installed release.
+  Read-only status and tunnel access remain available when this controller is behind.
+  Remote lifecycle and release mutations require an up-to-date controller; an
+  older controller cannot downgrade a newer remote release. Cross-channel changes
+  require --channel matching the local CLI's channel.
+ The local release is the bootstrap candidate for an unprepared Machine.
 `
 }
 
