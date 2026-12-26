@@ -911,7 +911,7 @@ export function createRemotePlan(options, remote, install) {
     installsCli: installCli,
     restartsRuntime: activationRestarts,
     disconnectsPty: activationRestarts,
-    reconnectsTunnel: activationRestarts || Boolean(lifecycle?.stages.includes('reconnect')),
+    reconnectsTunnel: activationRestarts,
   }
 
   return {

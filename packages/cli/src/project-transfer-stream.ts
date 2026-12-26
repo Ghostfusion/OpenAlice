@@ -309,10 +309,14 @@ async function verifyAndDiscardPayload(reader: AsyncByteReader, plan: ProjectTra
   return credentialBytes
 }
 
+function isCrossPlatformAbsolutePath(value: string): boolean {
+  return isAbsolute(value) || /^[a-zA-Z]:[\\/]/u.test(value) || /^\\\\/u.test(value)
+}
+
 function assertTransferPlan(plan: ProjectTransferPlan): void {
   if (plan.schemaVersion !== PROJECT_TRANSFER_SCHEMA_VERSION) throw transferStreamError('Unsupported transfer plan schema.')
   if (!/^[a-zA-Z0-9-]{1,128}$/u.test(plan.transferId)) throw transferStreamError('Invalid transfer id.')
-  if (!isAbsolute(plan.source.home) || !isAbsolute(plan.destination.home)) throw transferStreamError('Transfer homes must be absolute paths.')
+  if (!isCrossPlatformAbsolutePath(plan.source.home) || !isAbsolute(plan.destination.home)) throw transferStreamError('Transfer homes must be absolute paths.')
   if (
     dirname(plan.destination.home) === plan.destination.home
     || /[\u0000-\u001f\u007f-\u009f]/u.test(plan.destination.home)

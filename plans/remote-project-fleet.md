@@ -25,7 +25,7 @@ Machine registry (`machines.json`), aggregate SSH `machine inspect`, Supervisor 
 - [x] Treat transport loss, owner replacement, install failure, and readiness
   timeout as non-convergence. Report the verified running release and never
   claim that the remote upgraded.
-- [ ] Add focused managed-SSH, dev-manifest, stale-controller, cross-channel,
+- [x] Add focused managed-SSH, dev-manifest, stale-controller, cross-channel,
   consent/default-No, and post-install identity tests. Extend the disposable
   Docker SSH journey without exposing a public Web port.
 - [x] Update CLI help and Supervisor wording with the shipped apply authority and downgrade rules.

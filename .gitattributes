@@ -3,6 +3,7 @@
 # Windows, and Git Bash scripts must not acquire CRLF line endings.
 *.mjs text eol=lf
 *.sh text eol=lf
+install text eol=lf
 src/workspaces/cli/bin/* text eol=lf
 
 # Unified diffs use a single leading space to encode blank context lines.

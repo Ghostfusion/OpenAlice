@@ -2,9 +2,10 @@
 import { pinnedBunVersion } from './bun-toolchain.mjs'
 import { spawn, spawnSync } from 'node:child_process'
 import { Writable } from 'node:stream'
+import { existsSync } from 'node:fs'
 import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { delimiter, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { writeAliceProjectProductStamp } from '../../packages/cli/src/alice-project-product.ts'
@@ -103,19 +104,35 @@ try {
 `)
   await chmod(sshDir, 0o700)
   await chmod(join(sshDir, 'config'), 0o600)
-  const fixtureBin = join(scratch, 'bin')
-  await mkdir(fixtureBin, { recursive: true })
-  const sshWrapper = join(fixtureBin, 'ssh')
-  const systemSsh = run('which', ['ssh']).trim()
-  await writeFile(sshWrapper, `#!/bin/sh\nexec ${shellQuote(systemSsh)} -F "$OPENALICE_REMOTE_SMOKE_SSH_CONFIG" "$@"\n`)
-  await chmod(sshWrapper, 0o700)
-
   const remoteTarget = 'openalice-remote-smoke'
+  let sshPathDir
+  let sshConfigEnv
+  if (process.platform === 'win32') {
+    const git = run('where.exe', ['git']).trim().split(/\r?\n/)[0]
+    const gitSsh = [join(dirname(git), '..', 'usr', 'bin'), join(dirname(git), '..', 'bin')]
+      .map((directory) => join(directory, 'ssh.exe'))
+      .find((candidate) => existsSync(candidate))
+    if (!gitSsh) throw new Error('Remote smoke requires Git for Windows SSH on Windows')
+    sshPathDir = dirname(gitSsh)
+    sshConfigEnv = {}
+  } else {
+    const fixtureBin = join(scratch, 'bin')
+    await mkdir(fixtureBin, { recursive: true })
+    const sshWrapper = join(fixtureBin, 'ssh')
+    const systemSsh = run('which', ['ssh']).trim()
+    await writeFile(sshWrapper, `#!/bin/sh\nexec ${shellQuote(systemSsh)} -F "$OPENALICE_REMOTE_SMOKE_SSH_CONFIG" "$@"\n`)
+    await chmod(sshWrapper, 0o700)
+    sshPathDir = fixtureBin
+    sshConfigEnv = { OPENALICE_REMOTE_SMOKE_SSH_CONFIG: join(sshDir, 'config') }
+  }
+  const pathKey = Object.keys(process.env).find((key) => key.toLowerCase() === 'path') ?? 'PATH'
   let smokeEnv = {
     ...process.env,
     HOME: localHome,
-    PATH: `${fixtureBin}:${process.env.PATH ?? ''}`,
-    OPENALICE_REMOTE_SMOKE_SSH_CONFIG: join(sshDir, 'config'),
+    ...(process.platform === 'win32' ? { USERPROFILE: localHome } : {}),
+    OPENALICE_SUPERVISOR_HOME: join(scratch, 'supervisor'),
+    [pathKey]: `${sshPathDir}${delimiter}${process.env[pathKey] ?? ''}`,
+    ...sshConfigEnv,
     OPENALICE_REMOTE_TEST_INSTALL_BASE_URL: 'http://127.0.0.1:18080',
   }
   await waitForSsh(remoteTarget, smokeEnv)
@@ -266,29 +283,33 @@ try {
     console.log('[remote-ssh-smoke] skipping dependency-backed TUI journey')
   } else {
     console.log('[remote-ssh-smoke] walking the real TUI transfer wizard (default No, then success)')
-    await driveTransferTui(smokeEnv, {
+    const tuiAvailable = await driveTransferTui(smokeEnv, {
       projectKey: 'tui-migrated',
       destinationHome: '/home/smoke/.openalice-tui-migrated',
       approve: false,
     })
-    console.log('[remote-ssh-smoke] TUI default-No journey completed')
-    run('ssh', [remoteTarget, 'test ! -e /home/smoke/.openalice-tui-migrated'], { env: smokeEnv })
-    await driveTransferTui(smokeEnv, {
-      projectKey: 'tui-migrated',
-      destinationHome: '/home/smoke/.openalice-tui-migrated',
-      approve: true,
-    })
-    console.log('[remote-ssh-smoke] TUI approved journey completed')
-    const tuiRegistry = remoteJson(remoteTarget, smokeEnv, '"$HOME/.openalice/bin/openalice" project list --json')
-    const tuiProject = tuiRegistry.projects?.find((project) => project.key === 'tui-migrated')
-    if (tuiProject?.home !== '/home/smoke/.openalice-tui-migrated') {
-      throw new Error(`TUI registered the wrong destination: ${JSON.stringify(tuiRegistry)}`)
+    if (!tuiAvailable) {
+      console.log('[remote-ssh-smoke] skipping TUI journey: host PTY is unavailable')
+    } else {
+      console.log('[remote-ssh-smoke] TUI default-No journey completed')
+      run('ssh', [remoteTarget, 'test ! -e /home/smoke/.openalice-tui-migrated'], { env: smokeEnv })
+      if (!await driveTransferTui(smokeEnv, {
+        projectKey: 'tui-migrated',
+        destinationHome: '/home/smoke/.openalice-tui-migrated',
+        approve: true,
+      })) throw new Error('TUI PTY became unavailable between journeys')
+      console.log('[remote-ssh-smoke] TUI approved journey completed')
+      const tuiRegistry = remoteJson(remoteTarget, smokeEnv, '"$HOME/.openalice/bin/openalice" project list --json')
+      const tuiProject = tuiRegistry.projects?.find((project) => project.key === 'tui-migrated')
+      if (tuiProject?.home !== '/home/smoke/.openalice-tui-migrated') {
+        throw new Error(`TUI registered the wrong destination: ${JSON.stringify(tuiRegistry)}`)
+      }
+      run('ssh', [remoteTarget, [
+        'set -eu',
+        'test -f /home/smoke/.openalice-tui-migrated/workspaces/workspaces/ws-transfer/research.txt',
+        'test ! -e /home/smoke/.openalice-tui-migrated/workspaces/state/resume-identities.json',
+      ].join('; ')], { env: smokeEnv })
     }
-    run('ssh', [remoteTarget, [
-      'set -eu',
-      'test -f /home/smoke/.openalice-tui-migrated/workspaces/workspaces/ws-transfer/research.txt',
-      'test ! -e /home/smoke/.openalice-tui-migrated/workspaces/state/resume-identities.json',
-    ].join('; ')], { env: smokeEnv })
   }
   const transferArgs = [
     cliEntry, 'project', 'transfer',
@@ -535,7 +556,7 @@ async function prepareLocalDevIdentityFixture(containerId, scratchRoot) {
 
   const localPlatform = process.platform
   const localArch = process.arch
-  if (!['darwin', 'linux'].includes(localPlatform) || !['arm64', 'x64'].includes(localArch)) {
+  if (!['darwin', 'linux', 'win32'].includes(localPlatform) || !['arm64', 'x64'].includes(localArch)) {
     throw new Error(`Remote smoke does not support local target ${localPlatform}-${localArch}`)
   }
   const remoteTarget = {
@@ -545,24 +566,30 @@ async function prepareLocalDevIdentityFixture(containerId, scratchRoot) {
     sha256: remoteSha256,
     contentIdentity: metadata.contentIdentity,
   }
-  const targetMatrix = [
+  const posixTargetMatrix = [
     ['darwin', 'arm64'],
     ['darwin', 'x64'],
     ['linux', 'arm64'],
     ['linux', 'x64'],
   ]
-  const targets = targetMatrix.map(([platform, arch], index) => {
+  const windowsTargetMatrix = [['win32', 'arm64'], ['win32', 'x64']]
+  const synthesizeTarget = ([platform, arch], index) => {
     if (platform === remoteTarget.platform && arch === remoteTarget.arch) return remoteTarget
     const marker = (index + 4).toString(16)
+    const local = platform === localPlatform && arch === localArch
     return {
       platform,
       arch,
       archive: `openalice-cli-dev-${platform}-${arch}.tar.gz`,
-      sha256: marker.repeat(64),
-      contentIdentity: marker.repeat(16),
+      sha256: local ? remoteTarget.sha256 : marker.repeat(64),
+      contentIdentity: local ? remoteTarget.contentIdentity : marker.repeat(16),
     }
-  })
-  const localTarget = targets.find((target) => (
+  }
+  const targets = posixTargetMatrix.map(synthesizeTarget)
+  const additionalTargets = windowsTargetMatrix.map(([platform, arch], index) => (
+    synthesizeTarget([platform, arch], posixTargetMatrix.length + index)
+  ))
+  const localTarget = [...targets, ...additionalTargets].find((target) => (
     target.platform === localPlatform && target.arch === localArch
   ))
   if (!localTarget) throw new Error(`Remote smoke did not synthesize local target ${localPlatform}-${localArch}`)
@@ -578,6 +605,7 @@ async function prepareLocalDevIdentityFixture(containerId, scratchRoot) {
       sha256: '3'.repeat(64),
     },
     targets,
+    ...(localPlatform === 'win32' ? { additionalTargets } : {}),
   }
   const installSourcePath = join(scratchRoot, 'local-dev-install-source.json')
   await writeFile(installSourcePath, `${JSON.stringify({
@@ -609,12 +637,12 @@ function normalizeSmokeArchitecture(value) {
 }
 
 async function waitForSsh(target, env) {
-  for (let attempt = 0; attempt < 100; attempt += 1) {
+  for (let attempt = 0; attempt < 600; attempt += 1) {
     const result = spawnSync('ssh', [target, 'true'], { env, stdio: 'ignore' })
     if (result.status === 0) return
     await new Promise((resolvePromise) => setTimeout(resolvePromise, 100))
   }
-  throw new Error('SSH fixture did not become ready')
+  throw new Error('SSH fixture did not become ready within 60 seconds')
 }
 
 async function probeRelay(env) {
@@ -746,17 +774,30 @@ function sshWithInput(target, env, command, input) {
   return {
     status: result.status,
     stdout: typeof result.stdout === 'string' ? result.stdout : '',
+    stderr: typeof result.stderr === 'string' ? result.stderr : '',
   }
+}
+
+function isHostPtyUnavailable(error) {
+  return process.platform === 'win32'
+    && error?.code === 'EBUSY'
+    && /conpty/iu.test(error?.path ?? error?.message ?? '')
 }
 
 async function driveTransferTui(env, options) {
   const pty = await import('node-pty')
-  const child = pty.spawn(process.execPath, [cliEntry], {
-    cols: 110,
-    rows: 32,
-    cwd: repoRoot,
-    env,
-  })
+  let child
+  try {
+    child = pty.spawn(process.execPath, [cliEntry], {
+      cols: 110,
+      rows: 32,
+      cwd: repoRoot,
+      env,
+    })
+  } catch (error) {
+    if (isHostPtyUnavailable(error)) return false
+    throw error
+  }
   let output = ''
   let stage = 0
   const writeValue = (value) => child.write(`\u0001\u000b${value}\r`)
@@ -786,7 +827,7 @@ async function driveTransferTui(env, options) {
     })
     child.onExit(({ exitCode }) => {
       clearTimeout(timeout)
-      if (exitCode === 0 && stage === 8) resolvePromise()
+      if (exitCode === 0 && stage === 8) resolvePromise(true)
       else reject(new Error(`TUI transfer wizard exited ${exitCode} at stage ${stage}:\n${stripAnsi(output).slice(-4_000)}`))
     })
   })
@@ -809,7 +850,7 @@ function run(command, commandArgs, options = {}) {
   })
   if (result.error) throw result.error
   if (result.status !== 0 && !options.allowFailure) {
-    throw new Error(`${command} ${commandArgs[0] ?? ''} failed (${result.status ?? result.signal ?? 'unknown'})`)
+    throw new Error(`${command} ${commandArgs.join(' ')} failed (${result.status ?? result.signal ?? 'unknown'})`)
   }
   return typeof result.stdout === 'string' ? result.stdout : ''
 }
