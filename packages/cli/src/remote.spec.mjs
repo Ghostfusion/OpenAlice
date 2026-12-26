@@ -738,6 +738,25 @@ describe('OpenAlice managed remote connector', () => {
     expect(malformed.blocker).toContain('latest dev target')
   })
 
+  it('blocks remote stop from an older controller while keeping status read-only', async () => {
+    const remote = compatibleRemote()
+    remote.cliVersion = '99.0.0'
+    remote.installSource = { ...masterInstallSource, cliVersion: '99.0.0' }
+    const runRemote = vi.fn()
+    const stdout = { write: vi.fn() }
+    await expect(connectRemote(parseRemoteArgs(['host', '--stop']), {
+      probeRemote: async () => remote,
+      runRemote,
+      stdout,
+    })).rejects.toThrow('older than the remote release')
+    expect(runRemote).not.toHaveBeenCalled()
+    await expect(connectRemote(parseRemoteArgs(['host', '--status']), {
+      probeRemote: async () => remote,
+      runRemote,
+      stdout,
+    })).resolves.toBe(0)
+  })
+
   it('reports managed remote status without opening a tunnel or changing the host', async () => {
     const runRemote = vi.fn()
     const connectTunnel = vi.fn()

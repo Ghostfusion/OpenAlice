@@ -132,6 +132,12 @@ try {
   requireText(initialPlan, 'install remote OpenAlice CLI')
   requireText(initialPlan, 'start remote OpenAlice Server')
   requireText(initialPlan, 'installed-native')
+  const crossChannel = spawnSync(process.execPath, [
+    cliEntry, '--remote', remoteTarget, '--channel', 'beta', '--plan',
+  ], { cwd: repoRoot, env: smokeEnv, encoding: 'utf8' })
+  if (crossChannel.status === 0 || !crossChannel.stderr.includes('does not match this OpenAlice CLI')) {
+    throw new Error(`Cross-channel remote plan was not blocked: ${crossChannel.stderr || crossChannel.stdout}`)
+  }
   run('ssh', [remoteTarget, 'test ! -x "$HOME/.openalice/bin/openalice"'], { env: smokeEnv })
 
   console.log('[remote-ssh-smoke] registering a health-checked Machine and starting its Runtime')
@@ -177,6 +183,9 @@ try {
   if (fleet.machine?.connection !== 'online') {
     throw new Error(`Registered Machine did not become online: ${JSON.stringify(fleet)}`)
   }
+  if (fleet.machine?.releaseRelation?.status !== 'same') {
+    throw new Error(`Registered Machine did not report an aligned release: ${JSON.stringify(fleet.machine?.releaseRelation)}`)
+  }
   const inventoryProjects = fleet.machine?.projects ?? []
   if (inventoryProjects.length !== 2
     || !inventoryProjects.some((project) => project.key === 'default' && project.runtime?.class === 'running')
@@ -194,6 +203,8 @@ try {
     cliEntry, '--remote', remoteTarget, '--plan',
   ], { cwd: repoRoot, env: smokeEnv })
   requireText(reusePlan, 'reuse compatible remote Runtime')
+  requireText(reusePlan, 'Release        same')
+  requireText(reusePlan, 'Impact         none')
   await probeRelay(smokeEnv)
 
   console.log('[remote-ssh-smoke] stopping the remote Server through its control endpoint')
